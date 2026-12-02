@@ -327,7 +327,8 @@ function initialize() {
       const duplicates = payload.rawCount - rows.length;
       $("elapsed").textContent = `${payload.elapsed}s${duplicates ? ` · ${duplicates} duplicates merged` : ""}`;
       render();
-      announce(`${rows.length} results returned. ${sources.filter(source => source.status === "error").length} sources failed.`);
+      const failed = sources.filter(source => source.status === "error").length;
+      announce(`${rows.length} results returned. ${failed} source${failed === 1 ? "" : "s"} failed.`);
     } catch (error) {
       rows = [];
       $("empty-state").hidden = false;

@@ -60,6 +60,22 @@ On a phone: install HomeDroid, add the Prowlarr app there and enable public inde
 
 Without either backend, a copy still searches The Pirate Bay and Nyaa directly and the UI says exactly that.
 
+## Public copy on Cloudflare Workers
+
+**https://swarm-search.arnobanindobiswas.workers.dev** — the same UI running on Cloudflare's free Workers tier with no server of ours involved. It queries The Pirate Bay, Nyaa and Torrents.csv straight from the edge, so there is no Jackett and no Prowlarr to configure, and Nyaa often rate-limits shared Cloudflare egress (the UI reports that failure honestly instead of hiding it).
+
+`cloudflare-worker.js` is the complete, self-contained Worker (UI plus adapters). Rebuild it after editing `index.html`, `app.js` or `worker/_worker.js`, then deploy it with your own account:
+
+```powershell
+cd worker
+node build.mjs          # regenerates dist/worker.js from public/ + _worker.js
+node check.mjs          # live adapter smoke test
+$env:CLOUDFLARE_API_TOKEN='<token with Workers Scripts: Edit>'
+node deploy.mjs         # PUTs the script to the swarm-search Worker
+```
+
+`worker/wrangler.toml` also works with `wrangler deploy` if you prefer the CLI. The Worker only needs the `ASSETS`-free single-script form: `build.mjs` inlines the static files so one upload is enough.
+
 ## Checks
 
 Offline checks do not query external sites or show their fixtures in the app:
