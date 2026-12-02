@@ -95,7 +95,7 @@ function initialize() {
     }
     return element;
   };
-  let rows = [], sources = [], busy = false, searched = false, visible = 100, toastTimer;
+  let rows = [], sources = [], busy = false, searched = false, visible = 100, toastTimer, currentTitle = null;
   let backend = {connected: false, error: null, url: "http://127.0.0.1:9117", setupIssues: []};
   const announce = text => { $("status-message").textContent = text; };
   const toast = text => {
@@ -192,7 +192,11 @@ function initialize() {
     const tr = node("tr");
     const nameCell = node("td", undefined, "name-cell");
     const nameLink = row.sources.find(source => source.url);
-    nameCell.append(nameLink ? link(row.name, nameLink.url, "torrent-name") : node("span", row.name, "torrent-name"));
+    const nameButton = node("button", row.name, "torrent-name");
+    nameButton.type = "button";
+    nameButton.title = "Show details, magnet and .torrent file";
+    nameButton.addEventListener("click", () => showDetails(row));
+    nameCell.append(nameButton);
     const meta = node("div", undefined, "torrent-meta");
     for (const source of row.sources) meta.append(source.url ? link(source.name, source.url) : node("span", source.name));
     nameCell.append(meta);
@@ -238,6 +242,7 @@ function initialize() {
 
   function showTitle(info) {
     const card = $("title-card");
+    currentTitle = info && info.name ? info : null;
     if (!info || !info.name) {
       card.hidden = true;
       return;
@@ -261,6 +266,62 @@ function initialize() {
     link.hidden = !info.link;
     if (info.link) link.href = info.link;
     card.hidden = false;
+  }
+
+  // Clicking a name opens this instead of leaving the page: the row already has
+  // the magnet, the metadata and (for most sources) a direct .torrent URL.
+  function showDetails(row) {
+    $("details-name").textContent = row.name;
+    const facts = [
+      ["Category", row.category || "—"],
+      ["Size", formatSize(row.size)],
+      ["Seeders", Number.isFinite(row.seeders) ? row.seeders.toLocaleString() : "—"],
+      ["Leechers", Number.isFinite(row.leechers) ? row.leechers.toLocaleString() : "—"],
+      ["Added", Number.isFinite(row.added) ? new Date(row.added * 1000).toLocaleString() : "—"],
+      ["Info hash", row.hash || "—"],
+    ];
+    $("details-facts").replaceChildren(...facts.flatMap(([label, value]) => [node("dt", label), node("dd", String(value))]));
+    const magnet = row.magnet && row.magnet.startsWith("magnet:?") ? row.magnet : null;
+    const site = row.sources.find(source => source.url);
+    const magnetLink = $("details-magnet"), copy = $("details-copy");
+    const torrent = $("details-torrent"), siteLink = $("details-site");
+    magnetLink.hidden = !magnet;
+    copy.hidden = !magnet;
+    if (magnet) {
+      magnetLink.href = magnet;
+      copy.onclick = async () => {
+        if (await copyText(magnet)) toast("Magnet link copied");
+        else toast("This browser blocks clipboard access — right-click Magnet ↗ and copy the link address.");
+      };
+    }
+    torrent.hidden = !row.torrent;
+    if (row.torrent) torrent.href = row.torrent;
+    siteLink.hidden = !site;
+    if (site) {
+      siteLink.href = site.url;
+      siteLink.textContent = `Open on ${site.name} ↗`;
+    }
+    $("details-sources").replaceChildren(...row.sources.map(source => {
+      const item = node("li");
+      item.append(source.url ? link(source.name, source.url) : node("span", source.name));
+      return item;
+    }));
+    const about = $("details-about");
+    about.hidden = !currentTitle;
+    if (currentTitle) {
+      $("details-about-name").textContent = currentTitle.name;
+      $("details-about-meta").textContent = [currentTitle.year, currentTitle.rated, currentTitle.genre,
+        currentTitle.minutes ? `${currentTitle.minutes} min` : ""].filter(Boolean).join(" · ");
+      const art = $("details-art");
+      art.hidden = !currentTitle.art;
+      if (currentTitle.art) {
+        art.src = currentTitle.art;
+        art.alt = `${currentTitle.name} artwork`;
+      } else {
+        art.removeAttribute("src");
+      }
+    }
+    $("details-dialog").showModal();
   }
 
   function render() {
@@ -355,6 +416,7 @@ function initialize() {
     $("result-count").textContent = "Searching";
     $("elapsed").textContent = "Sites queried in parallel";
     for (const id of ["empty-state", "results-table", "toolbar", "table-foot", "errors", "title-card"]) $(id).hidden = true;
+    if ($("details-dialog").open) $("details-dialog").close();
     $("loading-state").hidden = false;
     document.querySelector(".results-area").setAttribute("aria-busy", "true");
     showSources(sources, true);
@@ -413,8 +475,10 @@ function initialize() {
   $("show-more").addEventListener("click", () => { visible += 100; render(); });
   $("sources-button").addEventListener("click", () => $("sources-dialog").showModal());
   $("close-dialog").addEventListener("click", () => $("sources-dialog").close());
+  $("details-close").addEventListener("click", () => $("details-dialog").close());
   document.addEventListener("keydown", event => {
     if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey && !$("sources-dialog").open &&
+        !$("details-dialog").open &&
         !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) && !document.activeElement.isContentEditable) {
       event.preventDefault();
       $("query").focus();

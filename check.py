@@ -206,7 +206,11 @@ def check():
 
     with patch.dict(os.environ, {"JACKETT_API_KEY": secret, "JACKETT_URL": "http://127.0.0.1:9117"}), patch.object(app, "fetch", fake_fetch):
         payload = app.search("ubuntu & linux")
-        assert len(payload["results"]) == 2 and len(payload["results"][0]["sources"]) == 3
+        # Row order follows whichever source answered first, so look rows up by hash.
+        by_hash = {row["hash"]: row for row in payload["results"]}
+        assert len(payload["results"]) == 2 and len(by_hash[digest]["sources"]) == 3
+        assert by_hash[other]["sources"][0]["id"] == "yts" and by_hash[digest]["torrent"] is None
+        assert by_hash[other]["torrent"] == "https://yts.bz/x"  # A direct .torrent URL survives the merge.
         assert len(payload["sources"]) == 6 and not any(item["id"] == "secret-private" for item in payload["sources"])
         assert next(item for item in payload["sources"] if item["id"] == "nyaasi")["status"] == "error"
         assert secret not in json.dumps(payload)

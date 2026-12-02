@@ -126,7 +126,7 @@ def category(text):
     return "Other"
 
 
-def result(source, name, size=None, seeders=None, leechers=None, added=None, digest=None, magnet=None, details=None, bucket=None):
+def result(source, name, size=None, seeders=None, leechers=None, added=None, digest=None, magnet=None, details=None, bucket=None, torrent=None):
     if not isinstance(name, str) or not name.strip():
         return None
     magnet, magnet_hash = magnet_info(magnet)
@@ -136,6 +136,7 @@ def result(source, name, size=None, seeders=None, leechers=None, added=None, dig
     return {
         "name": name.strip()[:1024], "size": number(size), "seeders": number(seeders),
         "leechers": number(leechers), "added": timestamp(added), "hash": digest, "magnet": magnet,
+        "torrent": safe_url(torrent),
         "category": bucket if bucket in CATEGORY_ORDER else None,
         "sources": [{"id": source["id"], "name": source["name"], "url": safe_url(details) or safe_url(source["url"])}],
     }
@@ -161,6 +162,7 @@ def merge_results(rows):
         dates = [date for date in (current["added"], row["added"]) if date is not None]
         current["added"] = min(dates) if dates else None
         current["magnet"] = current["magnet"] or row["magnet"]
+        current["torrent"] = current.get("torrent") or row.get("torrent")
         for source in row["sources"]:
             if not any(existing["id"] == source["id"] for existing in current["sources"]):
                 current["sources"].append(source)
@@ -425,8 +427,8 @@ def parse_yts(body, source):
                 continue
             label = " ".join(str(part) for part in (title, f"({year})" if year else "", torrent.get("quality"), torrent.get("type")) if part)
             rows.append(result(source, label, torrent.get("size_bytes"), torrent.get("seeds"), torrent.get("peers"),
-                               torrent.get("date_uploaded_unix"), torrent.get("hash"), None, torrent.get("url"),
-                               bucket="Movies"))
+                               torrent.get("date_uploaded_unix"), torrent.get("hash"), None, movie.get("url"),
+                               bucket="Movies", torrent=torrent.get("url")))
     return rows
 
 
@@ -445,7 +447,8 @@ def parse_archive(body, source):
         rows.append(result(source, doc.get("title"), doc.get("item_size"), None, None, doc.get("publicdate"),
                            doc.get("btih"), None,
                            "https://archive.org/details/" + quote(identifier) if identifier else None,
-                           bucket=category(f"{doc.get('mediatype')} {doc.get('title')}")))
+                           bucket=category(f"{doc.get('mediatype')} {doc.get('title')}"),
+                           torrent=f"https://archive.org/download/{quote(identifier)}/{quote(identifier)}_archive.torrent" if identifier else None))
     return rows
 
 
