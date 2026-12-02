@@ -105,6 +105,30 @@ function initialize() {
     toastTimer = setTimeout(() => { $("toast").hidden = true; }, 3000);
   };
 
+  // Clipboard permission is refused in some browsers/tabs, so fall back to the old
+  // selection trick before telling the user to copy the link by hand.
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const area = node("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      let copied = false;
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
+      area.remove();
+      return copied;
+    }
+  }
   function showConnections(backend) {
     const extra = sources.filter(source => !source.direct).length;
     $("search-hint").textContent = `${sources.length} public sources · parallel search · no private trackers`;
@@ -188,18 +212,19 @@ function initialize() {
     tr.append(added);
     const actions = node("td", undefined, "actions");
     if (row.magnet && row.magnet.startsWith("magnet:?")) {
-      actions.append(link("Magnet ↗", row.magnet, "magnet-button"));
+      const magnet = link("Magnet ↗", row.magnet, "magnet-button");
+      magnet.title = "Open in your torrent client (does nothing if none is installed — use ⧉ to copy)";
+      magnet.addEventListener("click", () => {
+        copyText(row.magnet).then(copied => { if (copied) toast("Magnet copied — handing it to your torrent client"); });
+      });
+      actions.append(magnet);
       const copy = node("button", "⧉", "copy-button");
       copy.type = "button";
       copy.title = "Copy magnet link";
       copy.setAttribute("aria-label", `Copy magnet link for ${row.name}`);
       copy.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(row.magnet);
-          toast("Magnet link copied");
-        } catch {
-          toast("Clipboard access failed. Use the Magnet link instead.");
-        }
+        if (await copyText(row.magnet)) toast("Magnet link copied");
+        else toast("This browser blocks clipboard access — right-click Magnet ↗ and copy the link address.");
       });
       actions.append(copy);
     } else if (nameLink) {
@@ -418,3 +443,5 @@ else {
   assert.equal(rows[0].name, "Unknown");
   console.log("UI sort/filter/size checks passed.");
 }
+
+
