@@ -45,9 +45,20 @@ python server.py
 
 ## Host it anywhere
 
-`server.py` is plain Python 3.10+ with no dependencies, so it also runs on Linux, in a container or on an Android phone running [HomeDroid](https://homedroid.seltiv.com/). Set it up with `PORT`, `SWARM_BIND`, `SWARM_PUBLIC_HOSTS` (comma-separated names, `*.example.com` wildcards allowed) and the optional `JACKETT_URL` / `JACKETT_API_KEY` pair. Behind a reverse proxy or tunnel use `SWARM_BIND=0.0.0.0` and list the public hostname, otherwise Host/Origin checks reject the request.
+`server.py` is plain Python 3.10+ with no dependencies, so it also runs on Linux, in a container or on an Android phone running [HomeDroid](https://homedroid.seltiv.com/).
 
-A copy without a reachable Jackett still searches The Pirate Bay and Nyaa directly and the UI says exactly that; the other sites need a backend running next to it.
+```sh
+PORT=8787 SWARM_BIND=127.0.0.1 SWARM_PUBLIC_HOSTS='*.trycloudflare.com' \
+PROWLARR_URL=http://127.0.0.1:9696 PROWLARR_API_KEY='<key>' python3 server.py
+```
+
+- `PORT` / `SWARM_BIND` — port and bind address (default loopback:8787). A tunnel on the same machine only needs loopback; another container or host needs `0.0.0.0`.
+- `SWARM_PUBLIC_HOSTS` — comma-separated public hostnames, `*.example.com` wildcards allowed. Requests with any other Host/Origin are rejected, so list the hostname your tunnel serves.
+- `PROWLARR_URL` / `PROWLARR_API_KEY` — use [Prowlarr](https://prowlarr.com/) as the indexer backend instead of Jackett; the key is on its Settings → General page. Enabled torrent indexers become sources automatically; disabled ones, and sites already searched directly (The Pirate Bay, Nyaa), are skipped. Jackett still wins when both are configured.
+
+On a phone: install HomeDroid, add the Prowlarr app there and enable public indexers in its dashboard, deploy this repo as a **Python** deployment with start command `python3 server.py`, then publish that port with HomeDroid's Cloudflare Tunnel module and put the tunnel hostname in `SWARM_PUBLIC_HOSTS`.
+
+Without either backend, a copy still searches The Pirate Bay and Nyaa directly and the UI says exactly that.
 
 ## Checks
 

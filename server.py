@@ -128,7 +128,7 @@ def result(source, name, size=None, seeders=None, leechers=None, added=None, dig
     magnet, magnet_hash = magnet_info(magnet)
     digest = magnet_hash or info_hash(digest)
     if digest and not magnet:
-        magnet = "magnet:?" + urlencode({"xt": "urn:btih:" + digest, "dn": name})
+        magnet = "magnet:?xt=urn:btih:" + digest + "&dn=" + quote(name)
     return {
         "name": name.strip()[:1024], "size": number(size), "seeders": number(seeders),
         "leechers": number(leechers), "added": timestamp(added), "hash": digest, "magnet": magnet,
@@ -163,8 +163,8 @@ def merge_results(rows):
     return list(merged.values())
 
 
-def fetch(url, timeout=18, limit=8 * 1024 * 1024):
-    request = urllib.request.Request(url, headers={"User-Agent": "SwarmSearch/1.0", "Accept-Encoding": "identity"})
+def fetch(url, timeout=18, limit=8 * 1024 * 1024, headers=None):
+    request = urllib.request.Request(url, headers={"User-Agent": "SwarmSearch/1.0", "Accept-Encoding": "identity", **(headers or {})})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read(limit + 1)
     if len(body) > limit:
@@ -195,13 +195,27 @@ def configuration():
     return url, str(key)
 
 
+def prowlarr():
+    """Prowlarr is the indexer backend used when the Windows Jackett launcher is not around."""
+    url = os.environ.get("PROWLARR_URL", "http://127.0.0.1:9696").rstrip("/")
+    key = os.environ.get("PROWLARR_API_KEY", "")
+    if not safe_url(url):
+        raise ValueError("PROWLARR_URL must be an HTTP(S) URL without embedded credentials.")
+    return url, key
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")[:64]
+
+
 def error_message(error, key=""):
     if isinstance(error, urllib.error.HTTPError):
         if key and error.code == 500:
             try:
                 payload = json.loads(error.read(64 * 1024))
-                if isinstance(payload, dict) and isinstance(payload.get("error"), str):
-                    return error_message(ValueError(payload["error"]), key)
+                detail = payload.get("error") or payload.get("message") if isinstance(payload, dict) else None
+                if isinstance(detail, str):
+                    return error_message(ValueError(detail), key)
             except (OSError, ValueError):
                 pass
         return {401: "Invalid Jackett API key.", 403: "Source blocked this request (HTTP 403).", 429: "Source rate-limited this request (HTTP 429)."}.get(error.code, f"Source returned HTTP {error.code}.")
@@ -221,32 +235,76 @@ def discover():
         backend["setupIssues"] = [item for item in json.loads((ROOT / ".source-setup.json").read_text(encoding="utf-8")) if item.get("error")]
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+    name = None
     try:
-        url, key = configuration()
-        backend["url"] = url
-        if not key:
+        name = jackett_sources(sources, backend)
+        if name is None:
             backend["error"] = "Two direct sites are ready. Start the portable launcher to add the other major public sites."
-            return sources, backend
-        endpoint = url + "/api/v2.0/indexers/all/results/torznab/api?" + urlencode({"apikey": key, "t": "indexers", "configured": "true"})
-        tree = xml(fetch(endpoint, timeout=5))
-        if tree.tag == "error":
-            raise ValueError(tree.get("description", "Jackett rejected the indexer request."))
-        if tree.tag != "indexers":
-            raise ValueError("Jackett returned an unexpected indexer response.")
-        for item in tree.findall("indexer"):
-            identity = item.get("id", "")
-            if (item.findtext("type", "").lower() != "public" or not re.fullmatch(r"[a-z0-9_-]+", identity)
-                    or identity in {source["id"] for source in sources}):
-                continue
-            sources.append({"id": identity, "name": item.findtext("title") or identity,
-                            "url": safe_url(item.findtext("link")) or url, "direct": False})
-        backend["connected"] = True
+    except (OSError, ValueError, ET.ParseError) as error:
+        backend["error"] = "Jackett unavailable: " + error_message(error, os.environ.get("JACKETT_API_KEY", ""))
+    if name is None and os.environ.get("PROWLARR_API_KEY"):
+        try:
+            name = prowlarr_sources(sources, backend)
+        except (OSError, ValueError, TypeError) as error:
+            backend["error"] = "Prowlarr unavailable: " + error_message(error, os.environ.get("PROWLARR_API_KEY", ""))
+    backend["connected"] = bool(name)
+    if name:
+        backend["error"] = None
         backend["setupIssues"] = [item for item in backend["setupIssues"] if item.get("id") not in {source["id"] for source in sources}]
         if len(sources) == len(DIRECT):
-            backend["error"] = "Jackett is connected, but no additional public indexers are configured. Add them in its dashboard."
-    except (OSError, ValueError, ET.ParseError) as error:
-        backend["error"] = "Jackett unavailable: " + error_message(error, locals().get("key", ""))
+            backend["error"] = name + " is connected, but no additional public indexers are configured. Add them in its dashboard."
     return sources, backend
+
+
+def jackett_sources(sources, backend):
+    """Add Jackett's configured public indexers; returns its name, or None when no key is available."""
+    url, key = configuration()
+    backend["url"] = url
+    if not key:
+        return None
+    endpoint = url + "/api/v2.0/indexers/all/results/torznab/api?" + urlencode({"apikey": key, "t": "indexers", "configured": "true"})
+    tree = xml(fetch(endpoint, timeout=5))
+    if tree.tag == "error":
+        raise ValueError(tree.get("description", "Jackett rejected the indexer request."))
+    if tree.tag != "indexers":
+        raise ValueError("Jackett returned an unexpected indexer response.")
+    for item in tree.findall("indexer"):
+        identity = item.get("id", "")
+        if (item.findtext("type", "").lower() != "public" or not re.fullmatch(r"[a-z0-9_-]+", identity)
+                or identity in {source["id"] for source in sources}):
+            continue
+        sources.append({"id": identity, "name": item.findtext("title") or identity,
+                        "url": safe_url(item.findtext("link")) or url, "direct": False})
+    return "Jackett"
+
+
+def prowlarr_sources(sources, backend):
+    """Add Prowlarr's enabled torrent indexers; returns its name, or None when no key is configured."""
+    url, key = prowlarr()
+    if not key:
+        return None
+    backend["url"] = url
+    rows = json.loads(fetch(url + "/api/v1/indexer", timeout=8, headers={"X-Api-Key": key}))
+    if not isinstance(rows, list):
+        raise ValueError("Prowlarr returned an unexpected indexer response.")
+    direct = {re.sub(r"[^a-z0-9]", "", source["name"].lower()) for source in DIRECT}
+    taken = {source["id"] for source in sources}
+    for row in rows:
+        # Public torrent indexers only: privacy is Public=0, SemiPrivate=1, Private=2; protocol Torrent=0.
+        if (not isinstance(row, dict) or not row.get("enable") or row.get("protocol") not in (0, "0")
+                or row.get("privacy") not in (0, "0")):
+            continue
+        name = str(row.get("name") or "").strip()
+        identity, remote, links = slug(name), row.get("id"), row.get("indexerUrls") or []
+        # A site already searched directly would only show up as a second identical source.
+        if not isinstance(remote, int) or not identity or re.sub(r"[^a-z0-9]", "", name.lower()) in direct:
+            continue
+        if identity in taken:
+            identity = f"{identity}-{remote}"
+        taken.add(identity)
+        sources.append({"id": identity, "name": name, "url": safe_url(links[0] if links else None) or url,
+                        "direct": False, "remote": remote})
+    return "Prowlarr"
 
 
 def parse_apibay(body, source):
@@ -313,6 +371,22 @@ def parse_jackett(body, source):
     return rows
 
 
+def parse_prowlarr(body, source):
+    payload = json.loads(body)
+    if not isinstance(payload, list):
+        raise ValueError("Prowlarr returned an unexpected search response.")
+    rows = []
+    for row in payload:
+        if not isinstance(row, dict) or not info_hash(row.get("infoHash")):
+            continue
+        # Leechers arrive already net of seeders, and Size 0 means "unknown", not zero bytes.
+        labels = [item.get("name") if isinstance(item, dict) else item for item in row.get("categories") or [] if item]
+        rows.append(result(source, row.get("title"), row.get("size") or None, row.get("seeders"), row.get("leechers"),
+                           row.get("publishDate"), row.get("infoHash"), row.get("magnetUrl"), row.get("infoUrl"),
+                           bucket=category(" ".join(str(label) for label in labels))))
+    return rows
+
+
 def search_source(source, query):
     start = time.monotonic()
     key = ""
@@ -321,6 +395,10 @@ def search_source(source, query):
             rows = parse_apibay(fetch("https://apibay.org/q.php?" + urlencode({"q": query, "cat": 0})), source)
         elif source["direct"] and source["id"] == "nyaasi":
             rows = parse_nyaa(fetch("https://nyaa.si/?" + urlencode({"page": "rss", "q": query, "c": "0_0", "f": 0, "m": 1})), source)
+        elif source.get("remote") is not None:
+            url, key = prowlarr()
+            endpoint = url + "/api/v1/search?" + urlencode({"query": query, "type": "search", "indexerIds": source["remote"]})
+            rows = parse_prowlarr(fetch(endpoint, headers={"X-Api-Key": key}), source)
         else:
             url, key = configuration()
             endpoint = url + "/api/v2.0/indexers/" + quote(source["id"], safe="") + "/results?" + urlencode({"apikey": key, "query": query})

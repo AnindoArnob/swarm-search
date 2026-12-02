@@ -84,6 +84,44 @@ def check():
         except ValueError:
             pass
 
+    release = {"title": "Debian netinst", "size": 4096, "seeders": 12, "leechers": 3,
+               "publishDate": "2026-02-01T10:00:00Z", "infoHash": digest, "magnetUrl": None,
+               "infoUrl": "https://example.org/release/1", "categories": [{"id": 3000, "name": "Audio"}]}
+    prowlarr_source = {"id": "limetorrents", "name": "LimeTorrents", "url": "https://limetorrents.lol",
+                       "direct": False, "remote": 5}
+    prowlarr_row = app.parse_prowlarr(json.dumps([release, {"title": "no hash"}]).encode(), prowlarr_source)[0]
+    assert (prowlarr_row["seeders"], prowlarr_row["leechers"], prowlarr_row["category"]) == (12, 3, "Audio")
+    assert prowlarr_row["magnet"].startswith("magnet:?xt=urn:btih:") and prowlarr_row["added"] > 0
+    try:
+        app.parse_prowlarr(json.dumps({"message": "nope"}).encode(), prowlarr_source)
+        raise AssertionError("Non-list Prowlarr payload accepted")
+    except ValueError:
+        pass
+
+    indexers = [{"id": 5, "name": "LimeTorrents", "enable": True, "protocol": 0, "privacy": 0, "indexerUrls": ["https://limetorrents.lol"]},
+                {"id": 6, "name": "The Pirate Bay", "enable": True, "protocol": 0, "privacy": 0, "indexerUrls": ["https://thepiratebay.org"]},
+                {"id": 7, "name": "Usenet Thing", "enable": True, "protocol": 1, "privacy": 0, "indexerUrls": []},
+                {"id": 8, "name": "Turned Off", "enable": False, "protocol": 0, "privacy": 0, "indexerUrls": []},
+                {"id": 9, "name": "Private Tracker", "enable": True, "protocol": 0, "privacy": 2, "indexerUrls": []}]
+    prowlarr_calls = []
+
+    def fake_prowlarr(url, **kwargs):
+        prowlarr_calls.append((urlsplit(url).path, kwargs.get("headers", {}).get("X-Api-Key")))
+        return json.dumps(indexers if url.endswith("/api/v1/indexer") else [release]).encode()
+
+    backend = {"connected": False, "error": None, "url": "", "setupIssues": []}
+    with patch.dict(os.environ, {"PROWLARR_API_KEY": secret}), patch.object(app, "fetch", fake_prowlarr):
+        sources = [dict(item) for item in app.DIRECT]
+        assert app.prowlarr_sources(sources, backend) == "Prowlarr"
+        assert [item["id"] for item in sources] == ["thepiratebay", "nyaasi", "limetorrents"]
+        prowlarr_calls.clear()
+        rows, status = app.search_source(sources[-1], "debian")
+        assert status["status"] == "ok" and rows[0]["name"] == "Debian netinst"
+        assert prowlarr_calls == [("/api/v1/search", secret)]
+        assert secret not in json.dumps(rows)  # The API key stays server-side.
+    with patch.dict(os.environ, {"PROWLARR_API_KEY": ""}):
+        assert app.prowlarr_sources([dict(item) for item in app.DIRECT], dict(backend)) is None
+
     malformed = False
     calls = []
 
