@@ -6,6 +6,8 @@ Search state travels in the URL (`/?q=ubuntu&sort=size-asc&category=Movies`), so
 
 A title card sits above the results when the query names a film or series: poster, year, runtime, age rating, genre, a short synopsis and a **Where to watch** link. It comes from Apple's keyless iTunes Search API (no account, no key, nothing stored) and is best-effort — if it finds nothing, or is slow, the torrent results still render exactly as before.
 
+Clicking a result **name** opens a detail card in place instead of leaving the page: size, seeds, leeches, date, info hash, the title metadata above, a **Magnet** button, **Copy magnet**, a **.torrent** download when the source publishes one (YTS and Internet Archive do), and one link per source so the site is one deliberate click away rather than a surprise jump.
+
 ## Start on Windows
 
 From this folder in a normal terminal:
