@@ -62,15 +62,15 @@ Without either backend, a copy still searches The Pirate Bay and Nyaa directly a
 
 ## Public copy on Cloudflare Workers
 
-**https://swarm-search.arnobanindobiswas.workers.dev** — the same UI running on Cloudflare's free Workers tier with no server of ours involved. It queries The Pirate Bay, Nyaa and Torrents.csv straight from the edge, so there is no Jackett and no Prowlarr to configure, and Nyaa often rate-limits shared Cloudflare egress (the UI reports that failure honestly instead of hiding it).
+**https://swarm-search.arnobanindobiswas.workers.dev** — the same UI running on Cloudflare's free Workers tier with no server of ours involved. It queries [Knaben](https://knaben.org/), The Pirate Bay, Nyaa and Torrents.csv straight from the edge, so there is no Jackett and no Prowlarr to configure. Knaben is an aggregator that indexes roughly a dozen trackers (The Pirate Bay, 1337x, RARBG mirrors, TorrentGalaxy, LimeTorrents and more) behind one JSON API, which is how a Worker reaches sites it could not scrape itself. Shared Cloudflare egress is rate-limited by some of these APIs, so a source can fail on a given query (TPB and Nyaa are the usual ones); the UI reports that failure honestly instead of hiding it, and a retry usually recovers.
 
-`cloudflare-worker.js` is the deployed Worker in one file: the whole UI inlined plus the three adapters, so a single upload is all it needs. It is generated from `index.html` + `app.js` + the adapter module (Pirate Bay, Nyaa, Torrents.csv) — regenerate by re-inlining those files after a UI change, then:
+`cloudflare-worker.js` is the deployed Worker in one file: the whole UI inlined plus the four adapters, so a single upload is all it needs. It is generated from `index.html` + `app.js` + the adapter module (Knaben, Pirate Bay, Nyaa, Torrents.csv) — regenerate by re-inlining those files after a UI change, then:
 
 ```powershell
 npx wrangler deploy cloudflare-worker.js --name swarm-search --no-bundle
 ```
 
-or paste it into the dashboard (Workers & Pages → Create → Upload your static files drops the UI in as assets; the script form is what `/api/*` needs). No secret is stored in the Worker: it holds no keys and talks only to the three public APIs.
+or paste it into the dashboard (Workers & Pages → Create → Upload your static files drops the UI in as assets; the script form is what `/api/*` needs). No secret is stored in the Worker: it holds no keys and talks only to those four public APIs.
 
 ## Checks
 
@@ -80,3 +80,4 @@ Offline checks do not query external sites or show their fixtures in the app:
 python check.py
 node app.js
 ```
+

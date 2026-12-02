@@ -9,6 +9,7 @@ function serveStatic(url) {
 // /api/status + /api/search from two public APIs directly, no Jackett, no server.
 const SOURCES = [
   {id: "thepiratebay", name: "The Pirate Bay", url: "https://thepiratebay.org/", direct: true},
+  {id: "knaben", name: "Knaben", url: "https://knaben.org/", direct: true},
   {id: "nyaasi", name: "Nyaa", url: "https://nyaa.si/", direct: true},
   {id: "torrentscsv", name: "Torrents.csv", url: "https://torrents-csv.com/", direct: true},
 ];
@@ -126,10 +127,17 @@ const TPB_CATEGORY = {
 };
 
 export async function apibay(query, source) {
-  const url = `https://apibay.org/q.php?q=${encodeURIComponent(query)}&cat=0`;
-  const response = await fetch(url, {headers: {"Accept": "application/json", "User-Agent": "SwarmSearch/1.0"}});
+  const outcome = await attempted(
+    ["https://apibay.org/q.php"],
+    base => `${base}?q=${encodeURIComponent(query)}&cat=0`,
+    {"Accept": "application/json", "User-Agent": "Mozilla/5.0 (compatible; SwarmSearch/1.0)"},
+    response => response.json(),
+  );
+  const response = outcome.response;
+  if (!response) throw new Error("The Pirate Bay is unreachable from this network.");
+  if (response.status === 429) throw new Error("The Pirate Bay is rate-limiting this network (HTTP 429); try again in a moment.");
   if (!response.ok) throw new Error(`The Pirate Bay answered HTTP ${response.status}.`);
-  const body = await response.json();
+  const body = outcome.body;
   if (!Array.isArray(body)) throw new Error("The Pirate Bay returned an unexpected response.");
   const rows = [];
   for (const item of body) {
@@ -143,17 +151,36 @@ export async function apibay(query, source) {
   return rows;
 }
 
-export async function nyaa(query, source) {
-  const url = `https://nyaa.si/?page=rss&q=${encodeURIComponent(query)}&c=0_0&f=0`;
-  const headers = {"Accept": "application/rss+xml", "User-Agent": "SwarmSearch/1.0"};
-  let response = await fetch(url, {headers});
-  // Nyaa rate-limits shared cloud egress; one short retry recovers most 429s.
-  if (response.status === 429 || response.status >= 500) {
-    await new Promise(resolve => setTimeout(resolve, 700));
-    response = await fetch(url, {headers});
+// Shared cloud egress gets 429s from sites behind the same CDN filters, so each attempt
+// falls through a short host list and retries once before reporting the failure.
+async function attempted(hosts, build, headers, parse) {
+  let last = null;
+  for (const host of hosts) {
+    for (const pause of [0, 700]) {
+      if (pause) await new Promise(resolve => setTimeout(resolve, pause));
+      const response = await fetch(build(host), {headers});
+      if (response.status === 429 || response.status >= 500) {
+        last = response;
+        continue;
+      }
+      if (!response.ok) return {response};
+      return {response, body: await parse(response)};
+    }
   }
+  return {response: last};
+}
+
+export async function nyaa(query, source) {
+  const outcome = await attempted(
+    ["https://nyaa.si", "https://nyaa.ink"],
+    host => `${host}/?page=rss&q=${encodeURIComponent(query)}&c=0_0&f=0`,
+    {"Accept": "application/rss+xml", "User-Agent": "Mozilla/5.0 (compatible; SwarmSearch/1.0)"},
+    response => response.text(),
+  );
+  const response = outcome.response;
+  if (!response) throw new Error("Nyaa is unreachable from this network.");
   if (!response.ok) throw new Error(`Nyaa answered HTTP ${response.status}.`);
-  const body = await response.text();
+  const body = outcome.body;
   const tag = (block, name) => {
     const match = new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`, "i").exec(block);
     return match ? match[1].replace(/<!\[CDATA\[|\]\]>/g, "").trim() : "";
@@ -196,7 +223,38 @@ export async function torrentscsv(query, source) {
   return rows;
 }
 
-const ADAPTERS = {thepiratebay: apibay, nyaasi: nyaa, torrentscsv};
+// Knaben indexes a dozen public trackers (Pirate Bay, 1337x, RARBG mirrors, TorrentGalaxy,
+// LimeTorrents, ...) behind one JSON API, so it covers sites a Worker cannot scrape itself.
+export async function knaben(query, source) {
+  const response = await fetch("https://api.knaben.org/v1", {
+    method: "POST",
+    headers: {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "SwarmSearch/1.0"},
+    body: JSON.stringify({
+      search_type: "100%",
+      search_field: "title",
+      query,
+      order_by: "seeders",
+      order_direction: "desc",
+      from: 0,
+      size: 100,
+      hide_unsafe: true,
+      hide_xxx: true,
+    }),
+  });
+  if (!response.ok) throw new Error(`Knaben answered HTTP ${response.status}.`);
+  const body = await response.json();
+  if (!body || !Array.isArray(body.hits)) throw new Error("Knaben returned an unexpected response.");
+  const rows = [];
+  for (const item of body.hits) {
+    if (!item || typeof item !== "object") continue;
+    // Knaben reports seeders and peers (leechers) per swarm; peers is not a total.
+    const row = result(source, item.title, item.bytes, item.seeders, item.peers, item.date, item.hash, item.magnetUrl, item.details, category(item.category));
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
+const ADAPTERS = {thepiratebay: apibay, knaben, nyaasi: nyaa, torrentscsv};
 
 export function validate(query) {
   const text = String(query || "").trim();
@@ -257,3 +315,5 @@ export default {
     return serveStatic(url);
   },
 };
+
+
