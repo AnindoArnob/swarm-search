@@ -17,8 +17,7 @@ import server as app
 
 
 def check():
-    first, second, third = app.DIRECT[:3]
-    yts, archive = app.DIRECT[3], app.DIRECT[4]
+    first, second, third = app.DIRECT
     digest = "0123456789abcdef0123456789abcdef01234567"
     other = "abcdef0123456789abcdef0123456789abcdef01"
     encoded = base64.b32encode(bytes.fromhex(digest)).decode()
@@ -69,27 +68,6 @@ def check():
         raise AssertionError("Empty BTDIG page accepted")
     except ValueError:
         pass
-    yts_body = json.dumps({"data": {"movies": [{"title": "Dune", "year": 2021, "torrents": [
-        {"hash": digest.upper(), "quality": "1080p", "type": "web", "seeds": 120, "peers": 7,
-         "size_bytes": 2147483648, "date_uploaded_unix": 1748853015, "url": "https://yts.bz/torrent/download/X"}]}]}}).encode()
-    movies = app.parse_yts(yts_body, yts)
-    assert len(movies) == 1 and movies[0]["hash"] == digest and movies[0]["seeders"] == 120
-    assert movies[0]["leechers"] == 7 and movies[0]["size"] == 2147483648 and movies[0]["category"] == "Movies"
-    assert movies[0]["name"] == "Dune (2021) 1080p web"
-    try:
-        app.parse_yts(b'{"data":null}', yts)
-        raise AssertionError("Broken YTS payload accepted")
-    except ValueError:
-        pass
-    assert app.parse_yts(b'{"data":{"movie_count":0}}', yts) == []  # No matches is not an error.
-    archive_body = json.dumps({"response": {"docs": [
-        {"title": "Ubuntu & Co", "identifier": "ubuntu-co", "btih": digest, "item_size": 512000,
-         "publicdate": "2024-03-11T16:17:28Z", "mediatype": "movies"},
-        {"title": "No torrent here", "identifier": "none", "item_size": 1, "publicdate": "2024-03-11T16:17:28Z"}]}}).encode()
-    items = app.parse_archive(archive_body, archive)
-    assert len(items) == 1 and items[0]["hash"] == digest and items[0]["seeders"] is None
-    assert items[0]["size"] == 512000 and items[0]["added"] is not None
-    assert items[0]["sources"][0]["url"] == "https://archive.org/details/ubuntu-co"
     try:
         app.xml(b'<!DOCTYPE rss [<!ENTITY x "unsafe">]><rss/>')
         raise AssertionError("Unsafe XML accepted")
@@ -151,7 +129,7 @@ def check():
     with patch.dict(os.environ, {"PROWLARR_API_KEY": secret}), patch.object(app, "fetch", fake_prowlarr):
         sources = [dict(item) for item in app.DIRECT]
         assert app.prowlarr_sources(sources, backend) == "Prowlarr"
-        assert [item["id"] for item in sources] == ["thepiratebay", "nyaasi", "btdig", "yts", "archive", "limetorrents"]
+        assert [item["id"] for item in sources] == ["thepiratebay", "nyaasi", "btdig", "limetorrents"]
         prowlarr_calls.clear()
         rows, status = app.search_source(sources[-1], "debian")
         assert status["status"] == "ok" and rows[0]["name"] == "Debian netinst"
@@ -194,24 +172,13 @@ def check():
             assert values["q"] == ["ubuntu & linux"]
             return ('<div class="one_result"><div class="torrent_name"><a href="/x">Ubuntu image</a></div>'
                     f'<a href="magnet:?xt=urn:btih:{digest}&dn=x">magnet</a></div>').encode()
-        if parsed.hostname == "yts.bz":
-            assert values["query_term"] == ["ubuntu & linux"]
-            return json.dumps({"data": {"movies": [{"title": "Ubuntu", "year": 2021, "torrents": [
-                {"hash": other.upper(), "quality": "1080p", "type": "web", "seeds": 9, "peers": 2,
-                 "size_bytes": 1024, "date_uploaded_unix": 1748853015, "url": "https://yts.bz/x"}]}]}}).encode()
-        if parsed.hostname == "archive.org":
-            return json.dumps({"response": {"docs": [{"title": "No torrent", "identifier": "nope"}]}}).encode()
         assert values["query"] == ["ubuntu & linux"]
         return json.dumps({"Indexers": [None], "Results": []} if malformed else jackett).encode()
 
     with patch.dict(os.environ, {"JACKETT_API_KEY": secret, "JACKETT_URL": "http://127.0.0.1:9117"}), patch.object(app, "fetch", fake_fetch):
         payload = app.search("ubuntu & linux")
-        # Row order follows whichever source answered first, so look rows up by hash.
-        by_hash = {row["hash"]: row for row in payload["results"]}
-        assert len(payload["results"]) == 2 and len(by_hash[digest]["sources"]) == 3
-        assert by_hash[other]["sources"][0]["id"] == "yts" and by_hash[digest]["torrent"] is None
-        assert by_hash[other]["torrent"] == "https://yts.bz/x"  # A direct .torrent URL survives the merge.
-        assert len(payload["sources"]) == 6 and not any(item["id"] == "secret-private" for item in payload["sources"])
+        assert len(payload["results"]) == 1 and len(payload["results"][0]["sources"]) == 3
+        assert len(payload["sources"]) == 4 and not any(item["id"] == "secret-private" for item in payload["sources"])
         assert next(item for item in payload["sources"] if item["id"] == "nyaasi")["status"] == "error"
         assert secret not in json.dumps(payload)
         title = payload["title"]
@@ -220,14 +187,13 @@ def check():
         assert title["art"].endswith("600x600bb.jpg") and title["blurb"] == "Desert power."
         malformed = True
         payload = app.search("ubuntu & linux")
-        assert len(payload["results"]) == 2  # Bad Jackett data must not discard good direct-source results.
+        assert len(payload["results"]) == 1  # Bad Jackett data must not discard good direct-source results.
         assert next(item for item in payload["sources"] if item["id"] == "1337x")["status"] == "error"
         malformed = False
         calls.clear()
         retried = app.search("ubuntu & linux", ["1337x"])
         assert [item["id"] for item in retried["sources"]] == ["1337x"]
         assert "apibay.org" not in calls and "nyaa.si" not in calls and "btdig.com" not in calls  # Retry touches failed sources only.
-        assert "yts.bz" not in calls and "archive.org" not in calls
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         worker = threading.Thread(target=httpd.serve_forever, daemon=True)
         worker.start()
