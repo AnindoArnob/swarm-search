@@ -236,6 +236,33 @@ function initialize() {
     return tr;
   }
 
+  function showTitle(info) {
+    const card = $("title-card");
+    if (!info || !info.name) {
+      card.hidden = true;
+      return;
+    }
+    $("title-kind").textContent = info.kind || "Title";
+    $("title-name").textContent = info.name;
+    $("title-meta").textContent = [info.year, info.minutes ? `${info.minutes} min` : "", info.rated, info.genre]
+      .filter(Boolean).join(" · ");
+    const blurb = $("title-blurb");
+    blurb.textContent = info.blurb || "";
+    blurb.hidden = !info.blurb;
+    const art = $("title-art");
+    art.hidden = !info.art;
+    if (info.art) {
+      art.src = info.art;
+      art.alt = `${info.name} artwork`;
+    } else {
+      art.removeAttribute("src");
+    }
+    const link = $("title-link");
+    link.hidden = !info.link;
+    if (info.link) link.href = info.link;
+    card.hidden = false;
+  }
+
   function render() {
     const filtered = filterResults(rows, $("source-filter").value, $("seeded-only").checked, $("category-filter").value);
     const ordered = sortResults(filtered, $("sort").value);
@@ -327,7 +354,7 @@ function initialize() {
     $("results-title").textContent = `Results for “${query}”`;
     $("result-count").textContent = "Searching";
     $("elapsed").textContent = "Sites queried in parallel";
-    for (const id of ["empty-state", "results-table", "toolbar", "table-foot", "errors"]) $(id).hidden = true;
+    for (const id of ["empty-state", "results-table", "toolbar", "table-foot", "errors", "title-card"]) $(id).hidden = true;
     $("loading-state").hidden = false;
     document.querySelector(".results-area").setAttribute("aria-busy", "true");
     showSources(sources, true);
@@ -344,6 +371,7 @@ function initialize() {
       showConnections(payload.backend);
       showSources(sources);
       showErrors(sources, payload.backend);
+      showTitle(payload.title);
       updateFilters();
       updateCategories();
       applyControls(requested); // Now that both selectors have their options.

@@ -4,6 +4,8 @@ One search bar, parallel public-site searches, seed/leech/size/date/name sorting
 
 Search state travels in the URL (`/?q=ubuntu&sort=size-asc&category=Movies`), so refresh, back/forward and sharing a tab keep the query and filters. When sources fail, **Retry failed sources** re-queries only those sources and merges new hits without re-running the whole search. Each source request has an 18-second deadline; a slow or blocked site cannot stall a search indefinitely.
 
+A title card sits above the results when the query names a film or series: poster, year, runtime, age rating, genre, a short synopsis and a **Where to watch** link. It comes from Apple's keyless iTunes Search API (no account, no key, nothing stored) and is best-effort — if it finds nothing, or is slow, the torrent results still render exactly as before.
+
 ## Start on Windows
 
 From this folder in a normal terminal:

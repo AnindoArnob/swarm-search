@@ -138,6 +138,14 @@ def check():
     with patch.dict(os.environ, {"PROWLARR_API_KEY": ""}):
         assert app.prowlarr_sources([dict(item) for item in app.DIRECT], dict(backend)) is None
 
+    with patch.object(app, "fetch", lambda url, **kw: json.dumps({"results": [
+            {"kind": "feature-movie", "trackName": "Odd", "artworkUrl100": "https://evil.example/a/100x100bb.jpg",
+             "trackViewUrl": "javascript:alert(1)"}]}).encode()):
+        odd = app.title_info("odd")
+        assert odd["art"] is None and odd["link"] is None  # Only artwork from Apple, only http(s) links.
+    with patch.object(app, "fetch", lambda url, **kw: b"not json"):
+        assert app.title_info("nothing") is None
+
     malformed = False
     calls = []
 
@@ -152,6 +160,14 @@ def check():
             return json.dumps([{"id": "1", "name": "<img src=x onerror=alert(1)>", "seeders": "15", "info_hash": digest}]).encode()
         if parsed.hostname == "nyaa.si":
             raise TimeoutError("source timed out")
+        if parsed.hostname == "itunes.apple.com":
+            return json.dumps({"results": [
+                {"kind": "tv-episode", "trackName": "Pilot", "collectionName": "Some Series", "releaseDate": "2019-01-01T08:00:00Z"},
+                {"kind": "feature-movie", "trackName": "Ubuntu & Co", "releaseDate": "2021-10-22T07:00:00Z",
+                 "primaryGenreName": "Sci-Fi & Fantasy", "contentAdvisoryRating": "PG-13", "trackTimeMillis": 9337078,
+                 "artworkUrl100": "https://is1-ssl.mzstatic.com/image/100x100bb.jpg",
+                 "trackViewUrl": "https://itunes.apple.com/us/movie/ubuntu/id1", "longDescription": "Desert power."},
+            ]}).encode()
         if parsed.hostname == "btdig.com":
             assert values["q"] == ["ubuntu & linux"]
             return ('<div class="one_result"><div class="torrent_name"><a href="/x">Ubuntu image</a></div>'
@@ -165,6 +181,10 @@ def check():
         assert len(payload["sources"]) == 4 and not any(item["id"] == "secret-private" for item in payload["sources"])
         assert next(item for item in payload["sources"] if item["id"] == "nyaasi")["status"] == "error"
         assert secret not in json.dumps(payload)
+        title = payload["title"]
+        assert title["name"] == "Ubuntu & Co" and title["kind"] == "Movie"  # A movie beats an episode for the same query.
+        assert title["year"] == "2021" and title["minutes"] == 156 and title["rated"] == "PG-13"
+        assert title["art"].endswith("600x600bb.jpg") and title["blurb"] == "Desert power."
         malformed = True
         payload = app.search("ubuntu & linux")
         assert len(payload["results"]) == 1  # Bad Jackett data must not discard good direct-source results.

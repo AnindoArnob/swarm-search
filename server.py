@@ -332,6 +332,42 @@ def human_size(text):
     return int(float(match[1]) * (1024 if "I" in unit else 1000) ** exponent)
 
 
+def title_info(query):
+    """Best-effort title card (poster, year, rating, blurb, watch link) from the keyless iTunes Search API."""
+    url = "https://itunes.apple.com/search?" + urlencode({"term": query, "limit": 25})
+    try:
+        payload = json.loads(fetch(url, timeout=8))
+    except Exception:
+        return None
+    items = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return None
+    movies = [item for item in items if isinstance(item, dict) and item.get("kind") == "feature-movie"]
+    series = [item for item in items if isinstance(item, dict) and item.get("kind") == "tv-episode"]
+    item, kind = (movies[0], "Movie") if movies else (series[0], "Series") if series else (None, None)
+    if not item:
+        return None
+    name = item.get("trackName") if kind == "Movie" else (item.get("collectionName") or item.get("trackName"))
+    if not name:
+        return None
+    art = str(item.get("artworkUrl100") or "")
+    if not (urlsplit(art).hostname or "").endswith(".mzstatic.com"):
+        art = ""
+    millis = item.get("trackTimeMillis")
+    released = str(item.get("releaseDate") or "")
+    return {
+        "name": name,
+        "year": released[:4] if re.match(r"^\d{4}", released) else None,
+        "kind": kind,
+        "genre": item.get("primaryGenreName"),
+        "rated": item.get("contentAdvisoryRating"),
+        "minutes": round(millis / 60000) if isinstance(millis, int) and millis > 0 else None,
+        "blurb": item.get("longDescription") or item.get("shortDescription"),
+        "art": art.replace("100x100", "600x600") if art else None,
+        "link": safe_url(item.get("trackViewUrl")),
+    }
+
+
 def parse_nyaa(body, source):
     tree = xml(body)
     if tree.tag != "rss":
@@ -448,14 +484,16 @@ def search(query, only=None):
         sources = [source for source in sources if source["id"] in set(only)]  # Retry only the failed sources.
     rows, statuses = [], []
     with ThreadPoolExecutor(max_workers=8) as executor:
+        titled = executor.submit(title_info, query)
         pending = {executor.submit(search_source, source, query): source for source in sources}
         for future in as_completed(pending):
             results, status = future.result()
             rows.extend(results)
             statuses.append(status)
+        title = titled.result()
     statuses.sort(key=lambda item: item["name"].casefold())
     merged = merge_results(rows)
-    return {"query": query, "results": merged, "sources": statuses, "backend": backend,
+    return {"query": query, "results": merged, "sources": statuses, "backend": backend, "title": title,
             "rawCount": len(rows), "elapsed": round(time.monotonic() - start, 2)}
 
 
@@ -476,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(body)
 

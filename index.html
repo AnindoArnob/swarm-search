@@ -87,6 +87,16 @@ kbd{font:600 11px/1 var(--font);padding:4px 6px;border:1px solid var(--line);bor
 .source-pill.loading .dot{background:#d9b862;animation:pulse 1.1s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.25}}
 
+.title-card{display:flex;align-items:flex-start;gap:18px;margin:0 0 22px;padding:16px;background:var(--card);border:1px solid var(--line);border-radius:28px}
+.title-art{flex:none;width:92px;height:138px;object-fit:cover;border-radius:16px;background:var(--green-soft)}
+.title-body{flex:1;min-width:0}
+.title-kind{margin:2px 0 6px;font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--green)}
+.title-name{margin:0;font-size:clamp(19px,2.4vw,25px);font-weight:700;letter-spacing:-.03em;line-height:1.15}
+.title-meta{margin:8px 0 0;font-size:13.5px;color:var(--ink-soft)}
+.title-blurb{margin:10px 0 0;font-size:14px;line-height:1.5;color:var(--ink-soft);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.title-link{flex:none;align-self:center;padding:11px 20px;border-radius:var(--pill);background:var(--ink);color:var(--paper);font-size:13.5px;font-weight:600;text-decoration:none}
+.title-link:hover{background:var(--green)}
+@media(max-width:760px){.title-card{flex-wrap:wrap}.title-art{width:64px;height:96px}.title-link{width:100%;text-align:center}}
 .toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:0 4px 18px}
 .filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .filter-label,.sort-label{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;letter-spacing:.02em;color:var(--ink-soft)}
@@ -234,6 +244,7 @@ dialog p a{font-weight:600;color:var(--green);text-decoration:underline;text-und
 <section class="results-area" aria-labelledby="results-title">
 <div class="results-heading"><h2 id="results-title">Your sources, together</h2><span class="count-tag" id="result-count">—</span><span class="elapsed" id="elapsed"></span><button id="retry-button" class="retry" type="button" hidden>Retry failed sources</button></div>
 <div class="sources" id="source-status" aria-label="Source status"></div>
+<div class="title-card" id="title-card" hidden><img class="title-art" id="title-art" alt="" width="92" height="138"><div class="title-body"><p class="title-kind" id="title-kind"></p><h2 class="title-name" id="title-name"></h2><p class="title-meta" id="title-meta"></p><p class="title-blurb" id="title-blurb" hidden></p></div><a class="title-link" id="title-link" href="#" target="_blank" rel="noreferrer noopener" hidden>Where to watch ↗</a></div>
 <div class="toolbar" id="toolbar" hidden>
 <div class="filters"><label class="filter-label">Source <select id="source-filter"><option value="all">All sources</option></select></label><label class="filter-label">Category <select id="category-filter"><option value="all">All categories</option></select></label><label class="checkbox"><input id="seeded-only" type="checkbox">Has seeders</label></div>
 <label class="sort-label">Sort by <select id="sort"><option value="seeders-desc">Most seeders</option><option value="leechers-desc">Most leechers</option><option value="added-desc">Newest</option><option value="size-desc">Largest</option><option value="size-asc">Smallest</option><option value="name-asc">Name A–Z</option></select></label>
