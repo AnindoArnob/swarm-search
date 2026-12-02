@@ -23,6 +23,8 @@ Restricted Windows execution sandboxes can block Jackett's HTTPS credential acce
 Default selection: The Pirate Bay, Nyaa, 1337x, LimeTorrents, Torrent Downloads, EZTV, YTS, TheRARBG, Knaben, RuTor, Torrents.csv, TorrentGalaxyClone, Internet Archive and LinuxTracker.
 
 - Pirate Bay's API and Nyaa's RSS work directly; other sources use [Jackett's maintained adapters](https://github.com/Jackett/Jackett).
+- **BTDIG** (`btdig.com`) is also queried directly. It crawls the DHT, so it finds old and rare torrents, but it publishes no seeder/leecher counts — those rows show `—` and sort last.
+- **BT4G cannot be added**: it answers HTTP 403 to every non-browser client (Python, Node, Jackett and the Cloudflare edge all included) and only serves a real Chrome, so it cannot be an indexer.
 - Use **Sources → Open the Jackett dashboard**, or **http://127.0.0.1:9117**, to add/remove public indexers or retry failed setup. Existing selections are not overwritten on restart.
 - Only **configured public** indexers are queried. Private and semi-private trackers are excluded. “Configured” does not mean reachable: blocked/offline sites and failed setup are reported individually, without discarding other sites' results.
 - Original RARBG and TorrentGalaxy are not represented as live original sites; replacement/clone adapters are labelled separately.
@@ -58,7 +60,7 @@ PROWLARR_URL=http://127.0.0.1:9696 PROWLARR_API_KEY='<key>' python3 server.py
 
 On a phone: install HomeDroid, add the Prowlarr app there and enable public indexers in its dashboard, deploy this repo as a **Python** deployment with start command `python3 server.py`, then publish that port with HomeDroid's Cloudflare Tunnel module and put the tunnel hostname in `SWARM_PUBLIC_HOSTS`.
 
-Without either backend, a copy still searches The Pirate Bay and Nyaa directly and the UI says exactly that.
+Without either backend, a copy still searches The Pirate Bay, Nyaa and BTDIG directly and the UI says exactly that.
 
 ## Public copy on Cloudflare Workers
 
@@ -80,4 +82,5 @@ Offline checks do not query external sites or show their fixtures in the app:
 python check.py
 node app.js
 ```
+
 

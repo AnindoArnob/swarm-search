@@ -17,7 +17,7 @@ import server as app
 
 
 def check():
-    first, second = app.DIRECT
+    first, second, third = app.DIRECT
     digest = "0123456789abcdef0123456789abcdef01234567"
     other = "abcdef0123456789abcdef0123456789abcdef01"
     encoded = base64.b32encode(bytes.fromhex(digest)).decode()
@@ -52,6 +52,22 @@ def check():
     nyaa = app.parse_nyaa(rss, second)[0]
     assert nyaa["size"] == 624 * 1024**2 and nyaa["seeders"] == 0 and nyaa["leechers"] == 4
     assert nyaa["category"] == "Movies"
+    page = (
+        '<div class="one_result"><div class="torrent_name"><a href="/x"><b>Ubuntu</b> &amp; Co</a></div>'
+        '<span class="torrent_size">729.23 MB</span>'
+        f'<a href="magnet:?xt=urn:btih:{digest}&amp;dn=x">magnet</a></div>'
+        '<div class="one_result"><div class="torrent_name"><a href="/y">Second</a></div>'
+        f'<a href="magnet:?xt=urn:btih:{other}">magnet</a></div>'
+    )
+    dig = app.parse_btdig(page, third)
+    assert [row["hash"] for row in dig] == [digest, other]
+    assert dig[0]["name"] == "Ubuntu & Co" and dig[0]["size"] == 729230000 and dig[0]["seeders"] is None
+    assert dig[1]["size"] is None and dig[0]["magnet"].startswith("magnet:?xt=urn:btih:" + digest)
+    try:
+        app.parse_btdig("<html>nothing</html>", third)
+        raise AssertionError("Empty BTDIG page accepted")
+    except ValueError:
+        pass
     try:
         app.xml(b'<!DOCTYPE rss [<!ENTITY x "unsafe">]><rss/>')
         raise AssertionError("Unsafe XML accepted")
@@ -113,7 +129,7 @@ def check():
     with patch.dict(os.environ, {"PROWLARR_API_KEY": secret}), patch.object(app, "fetch", fake_prowlarr):
         sources = [dict(item) for item in app.DIRECT]
         assert app.prowlarr_sources(sources, backend) == "Prowlarr"
-        assert [item["id"] for item in sources] == ["thepiratebay", "nyaasi", "limetorrents"]
+        assert [item["id"] for item in sources] == ["thepiratebay", "nyaasi", "btdig", "limetorrents"]
         prowlarr_calls.clear()
         rows, status = app.search_source(sources[-1], "debian")
         assert status["status"] == "ok" and rows[0]["name"] == "Debian netinst"
@@ -136,13 +152,17 @@ def check():
             return json.dumps([{"id": "1", "name": "<img src=x onerror=alert(1)>", "seeders": "15", "info_hash": digest}]).encode()
         if parsed.hostname == "nyaa.si":
             raise TimeoutError("source timed out")
+        if parsed.hostname == "btdig.com":
+            assert values["q"] == ["ubuntu & linux"]
+            return ('<div class="one_result"><div class="torrent_name"><a href="/x">Ubuntu image</a></div>'
+                    f'<a href="magnet:?xt=urn:btih:{digest}&dn=x">magnet</a></div>').encode()
         assert values["query"] == ["ubuntu & linux"]
         return json.dumps({"Indexers": [None], "Results": []} if malformed else jackett).encode()
 
     with patch.dict(os.environ, {"JACKETT_API_KEY": secret, "JACKETT_URL": "http://127.0.0.1:9117"}), patch.object(app, "fetch", fake_fetch):
         payload = app.search("ubuntu & linux")
-        assert len(payload["results"]) == 1 and len(payload["results"][0]["sources"]) == 2
-        assert len(payload["sources"]) == 3 and not any(item["id"] == "secret-private" for item in payload["sources"])
+        assert len(payload["results"]) == 1 and len(payload["results"][0]["sources"]) == 3
+        assert len(payload["sources"]) == 4 and not any(item["id"] == "secret-private" for item in payload["sources"])
         assert next(item for item in payload["sources"] if item["id"] == "nyaasi")["status"] == "error"
         assert secret not in json.dumps(payload)
         malformed = True
@@ -153,7 +173,7 @@ def check():
         calls.clear()
         retried = app.search("ubuntu & linux", ["1337x"])
         assert [item["id"] for item in retried["sources"]] == ["1337x"]
-        assert "apibay.org" not in calls and "nyaa.si" not in calls  # Retry touches failed sources only.
+        assert "apibay.org" not in calls and "nyaa.si" not in calls and "btdig.com" not in calls  # Retry touches failed sources only.
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         worker = threading.Thread(target=httpd.serve_forever, daemon=True)
         worker.start()
@@ -231,3 +251,7 @@ def check():
 
 if __name__ == "__main__":
     check()
+
+
+
+

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import html
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ NYAA = "https://nyaa.si/xmlns/nyaa"
 DIRECT = [
     {"id": "thepiratebay", "name": "The Pirate Bay", "url": "https://thepiratebay.org", "direct": True},
     {"id": "nyaasi", "name": "Nyaa", "url": "https://nyaa.si", "direct": True},
+    {"id": "btdig", "name": "BTDIG", "url": "https://btdig.com", "direct": True},
 ]
 # ponytail: two simultaneous local searches; use per-user limits if this becomes a shared service.
 SEARCH_SLOTS = threading.BoundedSemaphore(2)
@@ -320,23 +322,48 @@ def parse_apibay(body, source):
             for row in rows if isinstance(row, dict) and info_hash(row.get("info_hash"))]
 
 
+def human_size(text):
+    """'729.23MB' or '1.5 GiB' to bytes; None when the text is not a size."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(Bytes|[KMGT]i?B)", str(text or "").strip(), re.I)
+    if not match:
+        return None
+    unit = match[2].upper()
+    exponent = 0 if unit == "BYTES" else "KMGT".index(unit[0]) + 1
+    return int(float(match[1]) * (1024 if "I" in unit else 1000) ** exponent)
+
+
 def parse_nyaa(body, source):
     tree = xml(body)
     if tree.tag != "rss":
         raise ValueError("Nyaa returned an unexpected RSS response.")
     rows = []
     for item in tree.findall("./channel/item"):
-        text = item.findtext(f"{{{NYAA}}}size", "")
-        match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(Bytes|[KMGT]i?B)", text, re.I)
-        size = None
-        if match:
-            unit = match[2].upper()
-            exponent = 0 if unit == "BYTES" else "KMGT".index(unit[0]) + 1
-            size = int(float(match[1]) * (1024 if "I" in unit else 1000) ** exponent)
-        rows.append(result(source, item.findtext("title"), size, item.findtext(f"{{{NYAA}}}seeders"),
+        rows.append(result(source, item.findtext("title"), human_size(item.findtext(f"{{{NYAA}}}size")),
+                           item.findtext(f"{{{NYAA}}}seeders"),
                            item.findtext(f"{{{NYAA}}}leechers"), item.findtext("pubDate"),
                            item.findtext(f"{{{NYAA}}}infoHash"), item.findtext("link"), item.findtext("guid"),
                            bucket=category(item.findtext("category"))))
+    return rows
+
+
+def parse_btdig(body, source):
+    """BTDIG crawls the DHT, so it has hashes and sizes but publishes no seeder counts."""
+    page = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body)
+    if "one_result" not in page:
+        raise ValueError("BTDIG returned an unexpected page.")
+    rows = []
+    for block in page.split('class="one_result"')[1:]:
+        magnet = re.search(r'href="(magnet:\?xt=urn:btih:[^"]+)"', block)
+        title = re.search(r'class="torrent_name"[^>]*>\s*<a[^>]*>(.*?)</a>', block, re.S)
+        if not magnet or not title:
+            continue
+        name = html.unescape(re.sub(r"<[^>]*>", " ", title.group(1)))
+        name = " ".join(name.split())
+        size = re.search(r'class="torrent_size"[^>]*>([^<]+)<', block)
+        link = html.unescape(magnet.group(1))
+        digest = re.search(r"btih:([0-9a-zA-Z]{32,40})", link)
+        rows.append(result(source, name, human_size(size.group(1) if size else None), None, None, None,
+                           digest.group(1) if digest else None, link, None, bucket=category(name)))
     return rows
 
 
@@ -393,6 +420,8 @@ def search_source(source, query):
     try:
         if source["direct"] and source["id"] == "thepiratebay":
             rows = parse_apibay(fetch("https://apibay.org/q.php?" + urlencode({"q": query, "cat": 0})), source)
+        elif source["direct"] and source["id"] == "btdig":
+            rows = parse_btdig(fetch("https://btdig.com/search?" + urlencode({"q": query})), source)
         elif source["direct"] and source["id"] == "nyaasi":
             rows = parse_nyaa(fetch("https://nyaa.si/?" + urlencode({"page": "rss", "q": query, "c": "0_0", "f": 0, "m": 1})), source)
         elif source.get("remote") is not None:
@@ -517,3 +546,4 @@ if __name__ == "__main__":
     parser.add_argument("--bind", help="Address to bind, e.g. 0.0.0.0 behind a phone or container deployment.")
     arguments = parser.parse_args()
     serve(arguments.port, arguments.bind)
+
