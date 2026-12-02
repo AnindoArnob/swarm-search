@@ -23,6 +23,8 @@ DIRECT = [
     {"id": "thepiratebay", "name": "The Pirate Bay", "url": "https://thepiratebay.org", "direct": True},
     {"id": "nyaasi", "name": "Nyaa", "url": "https://nyaa.si", "direct": True},
     {"id": "btdig", "name": "BTDIG", "url": "https://btdig.com", "direct": True},
+    {"id": "yts", "name": "YTS", "url": "https://yts.bz", "direct": True},
+    {"id": "archive", "name": "Internet Archive", "url": "https://archive.org", "direct": True},
 ]
 # ponytail: two simultaneous local searches; use per-user limits if this becomes a shared service.
 SEARCH_SLOTS = threading.BoundedSemaphore(2)
@@ -403,6 +405,50 @@ def parse_btdig(body, source):
     return rows
 
 
+def parse_yts(body, source):
+    """YTS publishes one torrent per quality, each with its own real seeder count."""
+    payload = json.loads(body)
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        raise ValueError("YTS returned an unexpected search response.")
+    # YTS omits "movies" entirely when nothing matched, which is an empty result, not an error.
+    movies = data.get("movies", [])
+    if not isinstance(movies, list):
+        raise ValueError("YTS returned an unexpected search response.")
+    rows = []
+    for movie in movies:
+        if not isinstance(movie, dict) or not isinstance(movie.get("torrents"), list):
+            continue
+        title, year = str(movie.get("title") or "").strip(), movie.get("year")
+        for torrent in movie["torrents"]:
+            if not isinstance(torrent, dict):
+                continue
+            label = " ".join(str(part) for part in (title, f"({year})" if year else "", torrent.get("quality"), torrent.get("type")) if part)
+            rows.append(result(source, label, torrent.get("size_bytes"), torrent.get("seeds"), torrent.get("peers"),
+                               torrent.get("date_uploaded_unix"), torrent.get("hash"), None, torrent.get("url"),
+                               bucket="Movies"))
+    return rows
+
+
+def parse_archive(body, source):
+    """Internet Archive items that carry a btih have a torrent; it publishes no swarm counts."""
+    payload = json.loads(body)
+    response = payload.get("response") if isinstance(payload, dict) else None
+    docs = response.get("docs") if isinstance(response, dict) else None
+    if not isinstance(docs, list):
+        raise ValueError("Internet Archive returned an unexpected search response.")
+    rows = []
+    for doc in docs:
+        if not isinstance(doc, dict) or not info_hash(doc.get("btih")):
+            continue
+        identifier = str(doc.get("identifier") or "")
+        rows.append(result(source, doc.get("title"), doc.get("item_size"), None, None, doc.get("publicdate"),
+                           doc.get("btih"), None,
+                           "https://archive.org/details/" + quote(identifier) if identifier else None,
+                           bucket=category(f"{doc.get('mediatype')} {doc.get('title')}")))
+    return rows
+
+
 def parse_jackett(body, source):
     payload = json.loads(body)
     if not isinstance(payload, dict) or not isinstance(payload.get("Results"), list):
@@ -460,6 +506,12 @@ def search_source(source, query):
             rows = parse_btdig(fetch("https://btdig.com/search?" + urlencode({"q": query})), source)
         elif source["direct"] and source["id"] == "nyaasi":
             rows = parse_nyaa(fetch("https://nyaa.si/?" + urlencode({"page": "rss", "q": query, "c": "0_0", "f": 0, "m": 1})), source)
+        elif source["direct"] and source["id"] == "yts":
+            rows = parse_yts(fetch("https://yts.bz/api/v2/list_movies.json?" + urlencode({"query_term": query, "limit": 50})), source)
+        elif source["direct"] and source["id"] == "archive":
+            fields = [("q", f'title:({query})'), ("rows", 100), ("page", 1), ("output", "json")]
+            fields += [("fl[]", name) for name in ("title", "item_size", "publicdate", "mediatype", "identifier", "btih")]
+            rows = parse_archive(fetch("https://archive.org/advancedsearch.php?" + urlencode(fields)), source)
         elif source.get("remote") is not None:
             url, key = prowlarr()
             endpoint = url + "/api/v1/search?" + urlencode({"query": query, "type": "search", "indexerIds": source["remote"]})

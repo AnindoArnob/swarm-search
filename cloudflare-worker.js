@@ -12,6 +12,8 @@ const SOURCES = [
   {id: "knaben", name: "Knaben", url: "https://knaben.org/", direct: true},
   {id: "nyaasi", name: "Nyaa", url: "https://nyaa.si/", direct: true},
   {id: "torrentscsv", name: "Torrents.csv", url: "https://torrents-csv.com/", direct: true},
+  {id: "yts", name: "YTS", url: "https://yts.bz/", direct: true},
+  {id: "archive", name: "Internet Archive", url: "https://archive.org/", direct: true},
 ];
 
 const CATEGORY_ORDER = ["Movies", "TV", "Audio", "Books", "Games", "Software", "Other"];
@@ -266,7 +268,60 @@ export async function knaben(query, source) {
   return rows;
 }
 
-const ADAPTERS = {thepiratebay: apibay, knaben, nyaasi: nyaa, torrentscsv};
+// YTS lists one torrent per quality with its own seeder count; it is the only
+// movie-specific index here, and it needs nothing but a query string.
+export async function yts(query, source) {
+  const url = "https://yts.bz/api/v2/list_movies.json?" + new URLSearchParams({query_term: query, limit: "50"});
+  const response = await fetch(url, {headers: {"Accept": "application/json", "User-Agent": "SwarmSearch/1.0"}});
+  if (!response.ok) throw new Error(`YTS answered HTTP ${response.status}.`);
+  const body = await response.json();
+  const data = body && typeof body === "object" ? body.data : null;
+  if (!data || typeof data !== "object") throw new Error("YTS returned an unexpected response.");
+  // YTS leaves "movies" out when nothing matched: that is an empty result, not a failure.
+  const movies = data.movies === undefined ? [] : data.movies;
+  if (!Array.isArray(movies)) throw new Error("YTS returned an unexpected response.");
+  const rows = [];
+  for (const movie of movies) {
+    if (!movie || typeof movie !== "object" || !Array.isArray(movie.torrents)) continue;
+    for (const torrent of movie.torrents) {
+      if (!torrent || typeof torrent !== "object") continue;
+      const label = [movie.title, movie.year ? `(${movie.year})` : "", torrent.quality, torrent.type]
+        .filter(Boolean).join(" ");
+      const row = result(source, label, torrent.size_bytes, torrent.seeds, torrent.peers,
+        torrent.date_uploaded_unix, torrent.hash, null, torrent.url, "Movies");
+      if (row) rows.push(row);
+    }
+  }
+  return rows;
+}
+
+// Internet Archive publishes an infohash per item but no swarm counts, so its
+// rows show seeders as unknown and sort last.
+export async function archive(query, source) {
+  const params = new URLSearchParams({q: `title:(${query})`, rows: "100", page: "1", output: "json"});
+  for (const field of ["title", "item_size", "publicdate", "mediatype", "identifier", "btih"]) {
+    params.append("fl[]", field);
+  }
+  const response = await fetch("https://archive.org/advancedsearch.php?" + params,
+    {headers: {"Accept": "application/json", "User-Agent": "SwarmSearch/1.0"}});
+  if (!response.ok) throw new Error(`Internet Archive answered HTTP ${response.status}.`);
+  const body = await response.json();
+  const docs = body && body.response && body.response.docs;
+  if (!Array.isArray(docs)) throw new Error("Internet Archive returned an unexpected response.");
+  const rows = [];
+  for (const doc of docs) {
+    if (!doc || typeof doc !== "object" || !doc.btih) continue;
+    const details = doc.identifier
+      ? "https://archive.org/details/" + encodeURIComponent(String(doc.identifier))
+      : null;
+    const row = result(source, doc.title, doc.item_size, null, null, doc.publicdate, doc.btih, null, details,
+      category(`${doc.mediatype || ""} ${doc.title || ""}`));
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
+const ADAPTERS = {thepiratebay: apibay, knaben, nyaasi: nyaa, torrentscsv, yts, archive};
 
 export function validate(query) {
   const text = String(query || "").trim();

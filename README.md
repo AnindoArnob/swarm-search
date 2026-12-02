@@ -26,6 +26,7 @@ Default selection: The Pirate Bay, Nyaa, 1337x, LimeTorrents, Torrent Downloads,
 
 - Pirate Bay's API and Nyaa's RSS work directly; other sources use [Jackett's maintained adapters](https://github.com/Jackett/Jackett).
 - **BTDIG** (`btdig.com`) is also queried directly. It crawls the DHT, so it finds old and rare torrents, but it publishes no seeder/leecher counts — those rows show `—` and sort last.
+- **YTS** (`yts.bz`) and **Internet Archive** are queried directly too, so they work with no backend at all. YTS is movies only and lists one torrent per quality with its real seeder count; Internet Archive publishes an infohash per item but no swarm counts, so those rows also show `—`.
 - **BT4G cannot be added**: it answers HTTP 403 to every non-browser client (Python, Node, Jackett and the Cloudflare edge all included) and only serves a real Chrome, so it cannot be an indexer.
 - Use **Sources → Open the Jackett dashboard**, or **http://127.0.0.1:9117**, to add/remove public indexers or retry failed setup. Existing selections are not overwritten on restart.
 - Only **configured public** indexers are queried. Private and semi-private trackers are excluded. “Configured” does not mean reachable: blocked/offline sites and failed setup are reported individually, without discarding other sites' results.
@@ -62,13 +63,13 @@ PROWLARR_URL=http://127.0.0.1:9696 PROWLARR_API_KEY='<key>' python3 server.py
 
 On a phone: install HomeDroid, add the Prowlarr app there and enable public indexers in its dashboard, deploy this repo as a **Python** deployment with start command `python3 server.py`, then publish that port with HomeDroid's Cloudflare Tunnel module and put the tunnel hostname in `SWARM_PUBLIC_HOSTS`.
 
-Without either backend, a copy still searches The Pirate Bay, Nyaa and BTDIG directly and the UI says exactly that.
+Without either backend, a copy still searches The Pirate Bay, Nyaa, BTDIG, YTS and Internet Archive directly and the UI says exactly that.
 
 ## Public copy on Cloudflare Workers
 
-**https://swarm-search.arnobanindobiswas.workers.dev** — the same UI running on Cloudflare's free Workers tier with no server of ours involved. It queries [Knaben](https://knaben.org/), The Pirate Bay, Nyaa and Torrents.csv straight from the edge, so there is no Jackett and no Prowlarr to configure. Knaben is an aggregator that indexes roughly a dozen trackers (The Pirate Bay, 1337x, RARBG mirrors, TorrentGalaxy, LimeTorrents and more) behind one JSON API, which is how a Worker reaches sites it could not scrape itself. Shared Cloudflare egress is rate-limited by some of these APIs, so a source can fail on a given query (TPB and Nyaa are the usual ones); the UI reports that failure honestly instead of hiding it, and a retry usually recovers.
+**https://swarm-search.arnobanindobiswas.workers.dev** — the same UI running on Cloudflare's free Workers tier with no server of ours involved. It queries [Knaben](https://knaben.org/), The Pirate Bay, Nyaa, Torrents.csv, [YTS](https://yts.bz/) and Internet Archive straight from the edge, so there is no Jackett and no Prowlarr to configure. Knaben is an aggregator that indexes roughly a dozen trackers (The Pirate Bay, 1337x, RARBG mirrors, TorrentGalaxy, LimeTorrents and more) behind one JSON API, which is how a Worker reaches sites it could not scrape itself. Shared Cloudflare egress is rate-limited by some of these APIs, so a source can fail on a given query (TPB and Nyaa are the usual ones); the UI reports that failure honestly instead of hiding it, and a retry usually recovers.
 
-`cloudflare-worker.js` is the deployed Worker in one file: the whole UI inlined plus the four adapters, so a single upload is all it needs. It is generated from `index.html` + `app.js` + the adapter module (Knaben, Pirate Bay, Nyaa, Torrents.csv) — regenerate by re-inlining those files after a UI change, then:
+`cloudflare-worker.js` is the deployed Worker in one file: the whole UI inlined plus the six adapters, so a single upload is all it needs. It is generated from `index.html` + `app.js` + the adapter module (Knaben, Pirate Bay, Nyaa, Torrents.csv, YTS, Internet Archive) — regenerate by re-inlining those files after a UI change, then:
 
 ```powershell
 npx wrangler deploy cloudflare-worker.js --name swarm-search --no-bundle
