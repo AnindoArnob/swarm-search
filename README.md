@@ -64,17 +64,13 @@ Without either backend, a copy still searches The Pirate Bay and Nyaa directly a
 
 **https://swarm-search.arnobanindobiswas.workers.dev** — the same UI running on Cloudflare's free Workers tier with no server of ours involved. It queries The Pirate Bay, Nyaa and Torrents.csv straight from the edge, so there is no Jackett and no Prowlarr to configure, and Nyaa often rate-limits shared Cloudflare egress (the UI reports that failure honestly instead of hiding it).
 
-`cloudflare-worker.js` is the complete, self-contained Worker (UI plus adapters). Rebuild it after editing `index.html`, `app.js` or `worker/_worker.js`, then deploy it with your own account:
+`cloudflare-worker.js` is the deployed Worker in one file: the whole UI inlined plus the three adapters, so a single upload is all it needs. It is generated from `index.html` + `app.js` + the adapter module (Pirate Bay, Nyaa, Torrents.csv) — regenerate by re-inlining those files after a UI change, then:
 
 ```powershell
-cd worker
-node build.mjs          # regenerates dist/worker.js from public/ + _worker.js
-node check.mjs          # live adapter smoke test
-$env:CLOUDFLARE_API_TOKEN='<token with Workers Scripts: Edit>'
-node deploy.mjs         # PUTs the script to the swarm-search Worker
+npx wrangler deploy cloudflare-worker.js --name swarm-search --no-bundle
 ```
 
-`worker/wrangler.toml` also works with `wrangler deploy` if you prefer the CLI. The Worker only needs the `ASSETS`-free single-script form: `build.mjs` inlines the static files so one upload is enough.
+or paste it into the dashboard (Workers & Pages → Create → Upload your static files drops the UI in as assets; the script form is what `/api/*` needs). No secret is stored in the Worker: it holds no keys and talks only to the three public APIs.
 
 ## Checks
 
