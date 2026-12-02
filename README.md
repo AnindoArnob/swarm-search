@@ -1,0 +1,59 @@
+# Swarm — unified torrent search
+
+One search bar, parallel public-site searches, seed/leech/size/date/name sorting, source and category filters, hash deduplication and magnet links. No framework, package install or database for the app: Python 3.10+ and browser-native HTML/CSS/JavaScript. On narrow screens each result becomes a labelled card instead of a table row.
+
+Search state travels in the URL (`/?q=ubuntu&sort=size-asc&category=Movies`), so refresh, back/forward and sharing a tab keep the query and filters. When sources fail, **Retry failed sources** re-queries only those sources and merges new hits without re-running the whole search. Each source request has an 18-second deadline; a slow or blocked site cannot stall a search indefinitely.
+
+## Start on Windows
+
+From this folder in a normal terminal:
+
+```powershell
+python run.py
+```
+
+Open **http://127.0.0.1:8787**. **Ctrl+C** stops the app and the Jackett instance it started. To change the UI port, use `python run.py --port 8788`.
+
+The first launch downloads official **Jackett v0.25.34** (~60 MB), verifies GitHub's SHA-256 digest and configures the selected public adapters. Subsequent launches reuse it. No installer, Windows service or administrator registration is used. Both processes listen only on loopback; Jackett's response-buffer temporary files stay in its app-local data folder.
+
+Restricted Windows execution sandboxes can block Jackett's HTTPS credential access (`No credentials are available in the security package`). Use a normal terminal or approve the launcher's wider process access in DSH. **Do not disable TLS verification.**
+
+## Sources
+
+Default selection: The Pirate Bay, Nyaa, 1337x, LimeTorrents, Torrent Downloads, EZTV, YTS, TheRARBG, Knaben, RuTor, Torrents.csv, TorrentGalaxyClone, Internet Archive and LinuxTracker.
+
+- Pirate Bay's API and Nyaa's RSS work directly; other sources use [Jackett's maintained adapters](https://github.com/Jackett/Jackett).
+- Use **Sources → Open the Jackett dashboard**, or **http://127.0.0.1:9117**, to add/remove public indexers or retry failed setup. Existing selections are not overwritten on restart.
+- Only **configured public** indexers are queried. Private and semi-private trackers are excluded. “Configured” does not mean reachable: blocked/offline sites and failed setup are reported individually, without discarding other sites' results.
+- Original RARBG and TorrentGalaxy are not represented as live original sites; replacement/clone adapters are labelled separately.
+
+## Honest results
+
+Identical info hashes merge; names alone never do. Seed/leech counts take the highest report for that swarm, **not the sum**. Unknown stats appear as `—` and sort last; zero remains zero. Known synthetic adapter counts/dates are suppressed. Dates and counts are source-reported, not independently verified; Nyaa's displayed sizes are rounded upstream. Sorting covers retrieved results, not every item in each site's entire index. Categories are inferred from each source's category text (Jackett `CategoryDesc`, Pirate Bay codes, Nyaa categories), so a few items land in **Other** or a neighbouring bucket.
+
+The app renders untrusted titles as text, keeps Jackett's API key on the server, rejects cross-origin access and serves only its own static files. It stores no search history, but **Jackett/upstream sites can log or cache queries**. Local backend configuration contains secrets: do not share `.jackett-data` or sync it publicly. Only download content you have the right to use.
+
+## Use an existing Jackett
+
+The launcher does not reconfigure an existing service on port 9117, and refuses a portable launch if legacy AppData Jackett configuration could be migrated. Supply your existing backend's API key server-side:
+
+```powershell
+$env:JACKETT_URL = 'http://127.0.0.1:9117'
+$env:JACKETT_API_KEY = '<your key>'
+python server.py
+```
+
+## Host it anywhere
+
+`server.py` is plain Python 3.10+ with no dependencies, so it also runs on Linux, in a container or on an Android phone running [HomeDroid](https://homedroid.seltiv.com/). Set it up with `PORT`, `SWARM_BIND`, `SWARM_PUBLIC_HOSTS` (comma-separated names, `*.example.com` wildcards allowed) and the optional `JACKETT_URL` / `JACKETT_API_KEY` pair. Behind a reverse proxy or tunnel use `SWARM_BIND=0.0.0.0` and list the public hostname, otherwise Host/Origin checks reject the request.
+
+A copy without a reachable Jackett still searches The Pirate Bay and Nyaa directly and the UI says exactly that; the other sites need a backend running next to it.
+
+## Checks
+
+Offline checks do not query external sites or show their fixtures in the app:
+
+```powershell
+python check.py
+node app.js
+```

@@ -1,0 +1,6 @@
+.jackett/
+.jackett-data/
+.jackett-release.zip
+.source-setup.json
+__pycache__/
+*.pyc

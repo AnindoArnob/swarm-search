@@ -1,0 +1,195 @@
+"""Offline regression check: python check.py (no external requests or downloads)."""
+import base64
+from contextlib import ExitStack
+from http.server import ThreadingHTTPServer
+import io
+import json
+import os
+from pathlib import Path
+import threading
+import urllib.error
+from urllib.parse import parse_qs, urlsplit
+import urllib.request
+from unittest.mock import patch
+
+import run
+import server as app
+
+
+def check():
+    first, second = app.DIRECT
+    digest = "0123456789abcdef0123456789abcdef01234567"
+    other = "abcdef0123456789abcdef0123456789abcdef01"
+    encoded = base64.b32encode(bytes.fromhex(digest)).decode()
+    assert app.info_hash(encoded.lower()) == digest
+    assert app.info_hash("0" * 40) is None
+    assert app.info_hash("not-a-hash") is None
+    assert app.number(0) == 0 and app.number(-1) is None and app.number(True) is None
+    assert app.safe_url("javascript:alert(1)") is None
+    assert app.safe_url("https://example.com/?APIKEY=secret") is None
+    assert app.safe_url("https://user:password@example.com") is None
+    assert app.magnet_info("magnet://[broken") == (None, None)
+    assert app.timestamp("2026-01-01T01:00:00+01:00") == app.timestamp("2026-01-01T00:00:00Z")
+    assert app.timestamp("0001-01-01T00:00:00") is None
+    one = app.result(first, "A torrent", 1024, 12, 3, 1700000000, digest)
+    two = app.result(second, "Same swarm", None, 30, None, 1800000000, encoded)
+    merged = app.merge_results([one, two])
+    assert len(merged) == 1 and merged[0]["seeders"] == 30 and merged[0]["leechers"] == 3
+    assert merged[0]["added"] == 1700000000 and len(merged[0]["sources"]) == 2
+    ranked = app.merge_results([app.result(first, "Cat", digest=digest, bucket="Other"),
+                                app.result(second, "Cat", digest=digest, bucket="Movies")])
+    assert ranked[0]["category"] == "Movies"  # Deterministic category merge, never last-writer-wins.
+    assert len(app.merge_results([app.result(first, "Same name"), app.result(second, "Same name")])) == 2
+    conflict = app.result(first, "Conflict", digest=other, magnet="magnet:?xt=urn:btih:" + digest)
+    assert conflict["hash"] == digest  # Download target and dedup identity agree.
+    assert app.parse_apibay(b'[{"id":"0","name":"No results found","info_hash":"0000000000000000000000000000000000000000"}]', first) == []
+    apibay = app.parse_apibay(('[{"id":"1","name":"X","cat":"205","info_hash":"' + digest + '"}]').encode(), first)[0]
+    assert apibay["category"] == "Movies"
+    assert app.category("") is None and app.category("TV/HD") == "TV"
+    assert [app.category(text) for text in ("Movies/1080p", "Audio/Lossless", "Books/Ebook", "PC/Games", "PC/Windows", "odd")] == \
+        ["Movies", "Audio", "Books", "Games", "Software", "Other"]
+    rss = f'''<rss xmlns:nyaa="{app.NYAA}"><channel><item><title>A &amp; B</title><pubDate>Thu, 01 Jan 2026 00:00:00 +0000</pubDate><link>magnet:?xt=urn:btih:{digest}</link><guid>https://nyaa.si/view/123</guid><category>Anime</category><nyaa:size>624.0 MiB</nyaa:size><nyaa:seeders>0</nyaa:seeders><nyaa:leechers>4</nyaa:leechers><nyaa:infoHash>{digest}</nyaa:infoHash></item></channel></rss>'''.encode()
+    nyaa = app.parse_nyaa(rss, second)[0]
+    assert nyaa["size"] == 624 * 1024**2 and nyaa["seeders"] == 0 and nyaa["leechers"] == 4
+    assert nyaa["category"] == "Movies"
+    try:
+        app.xml(b'<!DOCTYPE rss [<!ENTITY x "unsafe">]><rss/>')
+        raise AssertionError("Unsafe XML accepted")
+    except ValueError:
+        pass
+    jackett_source = {"id": "1337x", "name": "1337x", "url": "https://1337x.to", "direct": False}
+    jackett_row = {"Title": "Ubuntu image", "Seeders": 20, "Peers": 7, "Size": 2048, "InfoHash": digest,
+                   "CategoryDesc": "Movies/HD", "PublishDate": "2026-01-01T00:00:00Z", "Details": "https://1337x.to/torrent/1"}
+    jackett = {"Indexers": [{"ID": "1337x", "Status": 2}], "Results": [jackett_row]}
+    parsed_jackett = app.parse_jackett(json.dumps(jackett).encode(), jackett_source)[0]
+    assert parsed_jackett["leechers"] == 7 and parsed_jackett["category"] == "Movies"
+    archive = app.parse_jackett(json.dumps(jackett).encode(), {**jackett_source, "id": "internetarchive"})[0]
+    assert archive["seeders"] is None and archive["leechers"] is None
+    for statuses in (None, [], [None], [{"Status": 0}], [{"Status": 1, "Error": "blocked"}]):
+        try:
+            app.parse_jackett(json.dumps({"Indexers": statuses, "Results": []}).encode(), jackett_source)
+            raise AssertionError("Invalid/error source status accepted")
+        except ValueError:
+            pass
+    secret = "f" * 32
+    redacted = app.error_message(ValueError("x" * 230 + secret), secret)
+    assert secret[:10] not in redacted and "[redacted]" in redacted
+    assert "Windows sandbox" in app.error_message(ValueError("No credentials are available in the security package"))
+    backend_error = urllib.error.HTTPError("http://127.0.0.1", 500, "Failure", {}, io.BytesIO(json.dumps({"error": "Backend failure " + secret}).encode()))
+    assert app.error_message(backend_error, secret) == "Backend failure [redacted]"
+    for query in ("", "a", "b" * 201, "a\x00b"):
+        try:
+            app.validate_query(query)
+            raise AssertionError("Invalid query accepted")
+        except ValueError:
+            pass
+
+    malformed = False
+    calls = []
+
+    def fake_fetch(url, **kwargs):
+        parsed = urlsplit(url)
+        calls.append(parsed.hostname)
+        values = parse_qs(parsed.query)
+        if values.get("t") == ["indexers"]:
+            return b'<indexers><indexer id="1337x"><title>1337x</title><link>https://1337x.to</link><type>public</type></indexer><indexer id="secret-private"><title>Private</title><type>private</type></indexer></indexers>'
+        if parsed.hostname == "apibay.org":
+            assert values["q"] == ["ubuntu & linux"]
+            return json.dumps([{"id": "1", "name": "<img src=x onerror=alert(1)>", "seeders": "15", "info_hash": digest}]).encode()
+        if parsed.hostname == "nyaa.si":
+            raise TimeoutError("source timed out")
+        assert values["query"] == ["ubuntu & linux"]
+        return json.dumps({"Indexers": [None], "Results": []} if malformed else jackett).encode()
+
+    with patch.dict(os.environ, {"JACKETT_API_KEY": secret, "JACKETT_URL": "http://127.0.0.1:9117"}), patch.object(app, "fetch", fake_fetch):
+        payload = app.search("ubuntu & linux")
+        assert len(payload["results"]) == 1 and len(payload["results"][0]["sources"]) == 2
+        assert len(payload["sources"]) == 3 and not any(item["id"] == "secret-private" for item in payload["sources"])
+        assert next(item for item in payload["sources"] if item["id"] == "nyaasi")["status"] == "error"
+        assert secret not in json.dumps(payload)
+        malformed = True
+        payload = app.search("ubuntu & linux")
+        assert len(payload["results"]) == 1  # Bad Jackett data must not discard good direct-source results.
+        assert next(item for item in payload["sources"] if item["id"] == "1337x")["status"] == "error"
+        malformed = False
+        calls.clear()
+        retried = app.search("ubuntu & linux", ["1337x"])
+        assert [item["id"] for item in retried["sources"]] == ["1337x"]
+        assert "apibay.org" not in calls and "nyaa.si" not in calls  # Retry touches failed sources only.
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+        worker.start()
+        base = f"http://127.0.0.1:{httpd.server_port}"
+        try:
+            with urllib.request.urlopen(base) as response:
+                assert response.status == 200 and b'role="search"' in response.read()
+                assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+                assert response.headers["X-Content-Type-Options"] == "nosniff"
+            for path, headers, expected in (("/api/search?q=a", {}, 400), ("/server.py", {}, 404),
+                                            ("/api/search?q=ubuntu&sources=../etc", {}, 400),
+                                            ("/api/search?q=ubuntu&sources=" + ",".join(["a"] * 33), {}, 400),
+                                            ("/api/status", {"Origin": "https://evil.example"}, 403),
+                                            ("/api/status", {"Host": "evil.example"}, 403),
+                                            ("/api/status", {"Sec-Fetch-Site": "cross-site"}, 403)):
+                try:
+                    urllib.request.urlopen(urllib.request.Request(base + path, headers=headers))
+                    raise AssertionError("Unsafe/invalid HTTP request accepted")
+                except urllib.error.HTTPError as error:
+                    assert error.code == expected
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            worker.join(timeout=5)
+
+        # A deployed copy accepts its public name but still refuses strangers.
+        assert app.host_allowed("127.0.0.1:8787") and app.host_allowed("http://localhost:8787")
+        assert not app.host_allowed("evil.example")
+        app.PUBLIC_HOSTS[:] = ["swarm.example.com", "*.trycloudflare.com"]
+        try:
+            assert app.host_allowed("swarm.example.com")
+            assert app.host_allowed("https://swarm-abc.trycloudflare.com")
+            assert not app.host_allowed("evil.example")
+        finally:
+            app.PUBLIC_HOSTS.clear()
+
+    # Jackett can return HTTP 200 with result:error during configuration. Do not mark it as enabled.
+    class FakeClient:
+        def open(self, request, **kwargs):
+            path = urlsplit(request.full_url).path
+            if path == "/UI/Login":
+                return io.BytesIO(b"Jackett")
+            if path == "/api/v2.0/indexers":
+                return io.BytesIO(json.dumps([{"id": name, "name": name, "type": "public", "configured": False} for name in ("healthy", "broken")]).encode())
+            if request.data is None:
+                return io.BytesIO(b"[]")
+            return io.BytesIO(b'{"result":"error","error":"configuration rejected"}' if "broken" in path else b"")
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(run, "PUBLIC_SITES", ("healthy", "broken", "missing")))
+        stack.enter_context(patch.object(urllib.request, "build_opener", return_value=FakeClient()))
+        stack.enter_context(patch.object(Path, "exists", return_value=False))
+        writer = stack.enter_context(patch.object(Path, "write_text", return_value=0))
+        run.configure_public_sites()
+        outcomes = json.loads(writer.call_args.args[0])
+        assert next(item for item in outcomes if item["id"] == "healthy")["error"] is None
+        assert next(item for item in outcomes if item["id"] == "broken")["error"] == "configuration rejected"
+        assert next(item for item in outcomes if item["id"] == "missing")["error"]
+    with ExitStack() as stack:
+        stack.enter_context(patch("sys.argv", ["run.py"]))
+        stack.enter_context(patch.object(run.socket, "create_connection", side_effect=OSError()))
+        stack.enter_context(patch.object(Path, "exists", return_value=False))
+        stack.enter_context(patch.object(Path, "mkdir"))
+        stack.enter_context(patch.object(run, "download", return_value=Path("JackettConsole.exe")))
+        stack.enter_context(patch.object(run, "request", return_value=b"Jackett"))
+        stack.enter_context(patch.object(run, "configure_public_sites"))
+        stack.enter_context(patch.object(app, "serve"))
+        launcher = stack.enter_context(patch.object(run.subprocess, "Popen"))
+        launcher.return_value.poll.return_value = None
+        run.main()
+        assert launcher.call_args.kwargs["env"]["ASPNETCORE_TEMP"] == str(run.DATA / "tmp")
+        assert launcher.return_value.terminate.called
+    print("Backend parsing, dedup, partial failures, secret handling, HTTP boundaries and portable-launch checks passed.")
+
+
+if __name__ == "__main__":
+    check()
